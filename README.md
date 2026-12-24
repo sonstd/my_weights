@@ -1,36 +1,26 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 체중 추세
 
-## Getting Started
+매일의 체중에서 수분 같은 노이즈를 걷어내고, 체중이 정말 변하고 있는지 알려주는 서비스입니다. 구글 계정으로만 로그인하며 기록은 계정별로 분리됩니다.
 
-First, run the development server:
+## 시작하기
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+1. `npm install`
+2. `.env.example`을 `.env.local`로 복사하고 값을 채웁니다.
+   - `BETTER_AUTH_SECRET`: 32자 이상의 임의 문자열
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`: Google Cloud Console에서 만든 웹 애플리케이션용 OAuth 클라이언트. 승인된 리디렉션 URI에 `http://localhost:3000/api/auth/callback/google`을 등록합니다.
+3. `npm run db:migrate`
+4. `npm run dev`
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+배포할 때는 `BETTER_AUTH_URL`과 구글 리디렉션 URI를 실제 도메인으로 바꾸고, `DATABASE_URL`/`DATABASE_AUTH_TOKEN`에 Turso 데이터베이스를 지정한 뒤 마이그레이션을 실행합니다.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## 분석 방법
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+모든 계산은 마지막 기록일을 기준으로 하며 `lib/analysis.ts`에 있습니다.
 
-## Learn More
+- **7일 이동평균**: 달력 기준 최근 7일의 평균. 기록이 4일 이상일 때만 냅니다.
+- **유의성 판정**: 현재 이동평균과 1·2·3·7일 전 이동평균의 차이를 95% 수준 t 검정으로 판정합니다. 겹치는 기록은 상쇄하고, 노이즈가 며칠씩 이어지는 성질(1차 자기상관)도 반영합니다. 대표 판정은 기록이 겹치지 않는 7일 전과의 비교입니다.
+- **다항회귀**: 최근 28일의 체중을 날짜의 1~3차 다항식으로 적합합니다. 차수는 AICc로 고르며 기록이 8일 이상 필요합니다.
+- **잔차**: 마지막 날의 잰 체중 − 추세선 값.
+- **내일 예측**: 다항회귀의 80%·95% 예측구간.
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+노이즈가 며칠씩 이어지면 실제 적중률은 표시된 확률보다 조금 낮을 수 있습니다. `npm test`에 모의실험이 들어 있습니다.
