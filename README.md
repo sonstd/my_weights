@@ -11,7 +11,7 @@
 3. `npm run db:migrate`
 4. `npm run dev`
 
-배포할 때는 `BETTER_AUTH_URL`과 구글 리디렉션 URI를 실제 도메인으로 바꾸고, `DATABASE_URL`/`DATABASE_AUTH_TOKEN`에 Turso 데이터베이스를 지정한 뒤 마이그레이션을 실행합니다.
+배포할 때는 `BETTER_AUTH_URL`과 구글 리디렉션 URI를 실제 도메인으로 바꾸고, `TURSO_DATABASE_URL`/`TURSO_AUTH_TOKEN`에 Turso 데이터베이스를 지정한 뒤 마이그레이션을 실행합니다.
 
 ## 분석 방법
 
