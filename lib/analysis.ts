@@ -2,7 +2,6 @@ import { toDay } from "./date";
 import {
   fitPolynomial,
   tCritical,
-  tTwoSidedP,
   type PolynomialFit,
 } from "./stats";
 
@@ -18,8 +17,35 @@ const MAX_DEGREE = 3;
 const ALPHA = 0.05;
 /** 체중계 눈금 수준의 최소 노이즈. 값이 모두 같을 때 오차가 0이 되는 것을 막는다. */
 const MIN_SIGMA = 0.05;
+/** 기록이 걸친 기간이 이보다 짧으면 초기 추정으로 본다. */
+const EARLY_DAYS = 14;
+/** 변화 속도의 95% 범위가 모두 이 안(kg/주)이면 유지로 본다. */
+const STABLE_WEEKLY_KG = 0.3;
 
-export type Verdict = "decrease" | "increase" | "unclear";
+export type Verdict = "decrease" | "increase" | "stable" | "unclear";
+
+/** 최근 한 주가 전반적인 추세를 따르는지 */
+export type Momentum =
+  | "steady" // 같은 방향이 이어짐
+  | "faster" // 추세보다 유의하게 빠름
+  | "slower" // 추세보다 유의하게 느림
+  | "reversed" // 유의하게 반대 방향
+  | "tooEarly" // 주춤해 보이지만 한 주로는 구분되지 않음
+  // 아래 둘은 전반적인 방향이 없을 때, 최근 한 주만 유의하게 움직인 경우
+  | "weekDown"
+  | "weekUp";
+
+export type Trend = {
+  verdict: Verdict;
+  /** 평균 변화 속도(kg/주)와 95% 범위 */
+  weeklySlope: number;
+  range95: [number, number];
+  /** 첫 기록부터 마지막 기록까지의 일수(최대 28) */
+  spanDays: number;
+  count: number;
+  early: boolean;
+  momentum: Momentum | null;
+};
 
 export type Comparison = {
   daysAgo: number;
@@ -27,9 +53,6 @@ export type Comparison = {
   average: number | null;
   /** 현재 이동평균 − 과거 이동평균 */
   diff: number | null;
-  /** 노이즈만으로 생길 수 있는 차이(95%) */
-  margin: number | null;
-  verdict: Verdict | null;
 };
 
 export type SeriesPoint = {
@@ -50,8 +73,6 @@ export type Regression = {
   residual: number;
   /** 평소 노이즈의 몇 배인지(스튜던트화 잔차) */
   residualScore: number;
-  /** 추세선의 현재 기울기(kg/주) */
-  weeklySlope: number;
   curve: { day: number; value: number }[];
   forecast: {
     day: number;
@@ -74,10 +95,12 @@ export type AverageForecast = {
 export type Analysis = {
   latest: SeriesPoint;
   windowCount: number;
-  /** 1·2·3일 전 이동평균과의 비교 */
-  recent: Comparison[];
-  /** 7일 전, 즉 기록이 겹치지 않는 직전 한 주와의 비교 */
-  weekly: Comparison;
+  /** 판정에 쓰는 전반적인 추세. 기록이 부족하면 null */
+  trend: Trend | null;
+  /** 추세를 계산하려면 더 필요한 기록 일수 */
+  entriesNeeded: number;
+  /** 1·2·3·7일 전 이동평균과의 차이(참고용) */
+  comparisons: Comparison[];
   regression: Regression | null;
   series: SeriesPoint[];
 };
@@ -120,45 +143,103 @@ function lagOneCorrelation(points: Point[], residuals: number[]): number {
   return Math.min(0.7, Math.max(0, mean(products) / variance));
 }
 
-function compare(
-  points: Point[],
-  end: number,
-  daysAgo: number,
-  noise: { sigma: number; rho: number; df: number } | null,
-): Comparison {
+function compare(points: Point[], end: number, daysAgo: number): Comparison {
   const current = movingAverage(points, end);
   const average = movingAverage(points, end - daysAgo);
-  if (current === null || average === null)
-    return { daysAgo, average, diff: null, margin: null, verdict: null };
-  const diff = current - average;
-  if (!noise) return { daysAgo, average, diff, margin: null, verdict: null };
-
-  // 두 창에 함께 들어간 기록은 상쇄되므로, 기록별 가중치로 차이의 분산을 구한다.
-  const now = inWindow(points, end, MA_DAYS);
-  const past = inWindow(points, end - daysAgo, MA_DAYS);
-  const weights = points.map(
-    (p) =>
-      (now.includes(p) ? 1 / now.length : 0) -
-      (past.includes(p) ? 1 / past.length : 0),
-  );
-  let variance = 0;
-  weights.forEach((wi, i) => {
-    if (wi === 0) return;
-    weights.forEach((wj, j) => {
-      if (wj !== 0)
-        variance +=
-          wi * wj * noise.rho ** Math.abs(points[i].day - points[j].day);
-    });
-  });
-  const se = noise.sigma * Math.sqrt(Math.max(variance, 0));
-  const margin = tCritical(1 - ALPHA, noise.df) * se;
-  const significant = se > 0 && tTwoSidedP(diff / se, noise.df) < ALPHA;
   return {
     daysAgo,
     average,
-    diff,
-    margin,
-    verdict: !significant ? "unclear" : diff < 0 ? "decrease" : "increase",
+    diff: current === null || average === null ? null : current - average,
+  };
+}
+
+/**
+ * 최근 최대 28일의 평균 변화 속도로 전반적인 방향을 판정한다.
+ * 기울기와 주간 변화는 모두 일일 체중의 가중합이므로, 노이즈의 상관을 반영한
+ * 분산을 같은 방법으로 구할 수 있다.
+ */
+function buildTrend(points: Point[], curve: PolynomialFit): Trend {
+  const end = points[points.length - 1].day;
+  const spanDays = end - points[0].day + 1;
+  const xs = points.map((p) => p.day);
+  const line = fitPolynomial(
+    xs,
+    points.map((p) => p.weight),
+    1,
+  );
+
+  const estimate = (weights: number[], fit: PolynomialFit) => {
+    const rho = lagOneCorrelation(points, fit.residuals);
+    const scale =
+      tCritical(1 - ALPHA, fit.df) * Math.max(fit.sigma, MIN_SIGMA);
+    let value = 0;
+    let variance = 0;
+    weights.forEach((wi, i) => {
+      value += wi * points[i].weight;
+      weights.forEach((wj, j) => {
+        variance += wi * wj * rho ** Math.abs(xs[i] - xs[j]);
+      });
+    });
+    return { value, margin: scale * Math.sqrt(Math.max(variance, 0)) };
+  };
+
+  const center = mean(xs);
+  const sxx = xs.reduce((s, x) => s + (x - center) ** 2, 0);
+  const slopeWeights = xs.map((x) => (7 * (x - center)) / sxx);
+  const slope = estimate(slopeWeights, line);
+  const low = slope.value - slope.margin;
+  const high = slope.value + slope.margin;
+  const verdict: Verdict =
+    high < 0
+      ? "decrease"
+      : low > 0
+        ? "increase"
+        : low > -STABLE_WEEKLY_KG && high < STABLE_WEEKLY_KG
+          ? "stable"
+          : "unclear";
+  const early = spanDays < EARLY_DAYS;
+
+  let momentum: Momentum | null = null;
+  const now = inWindow(points, end, MA_DAYS);
+  const past = inWindow(points, end - MA_DAYS, MA_DAYS);
+  if (
+    !early &&
+    now.length >= MA_MIN_ENTRIES &&
+    past.length >= MA_MIN_ENTRIES
+  ) {
+    const weekWeights = points.map((p) =>
+      now.includes(p)
+        ? 1 / now.length
+        : past.includes(p)
+          ? -1 / past.length
+          : 0,
+    );
+    // 추세가 꺾이면 직선에서 벗어난 몫까지 노이즈로 잡히므로 곡선의 잔차를 쓴다.
+    const week = estimate(weekWeights, curve);
+    const gap = estimate(
+      weekWeights.map((w, i) => w - slopeWeights[i]),
+      curve,
+    );
+    // 추세 방향을 양수로 맞춰 비교한다.
+    const sign = Math.sign(slope.value);
+    if (verdict === "stable" || verdict === "unclear") {
+      if (week.value < -week.margin) momentum = "weekDown";
+      else if (week.value > week.margin) momentum = "weekUp";
+    } else if (sign * week.value < -week.margin) momentum = "reversed";
+    else if (sign * gap.value < -gap.margin) momentum = "slower";
+    else if (sign * gap.value > gap.margin) momentum = "faster";
+    else if (week.value / slope.value >= 0.5) momentum = "steady";
+    else momentum = "tooEarly";
+  }
+
+  return {
+    verdict,
+    weeklySlope: slope.value,
+    range95: [low, high],
+    spanDays,
+    count: points.length,
+    early,
+    momentum,
   };
 }
 
@@ -209,9 +290,6 @@ function buildRegression(points: Point[], fit: PolynomialFit): Regression {
     fitted,
     residual,
     residualScore,
-    weeklySlope:
-      ((fit.predict(last.day + 0.01) - fit.predict(last.day - 0.01)) / 0.02) *
-      7,
     curve,
     forecast: { day: target, value, range80, range95, average },
   };
@@ -227,12 +305,6 @@ export function analyze(entries: WeightEntry[]): Analysis | null {
 
   const fitPoints = inWindow(points, end, FIT_DAYS);
   const fit = selectFit(fitPoints);
-  const noise = fit && {
-    sigma: Math.max(fit.sigma, MIN_SIGMA),
-    rho: lagOneCorrelation(fitPoints, fit.residuals),
-    df: fit.df,
-  };
-
   const series = points.map((p) => ({
     ...p,
     average: movingAverage(points, p.day),
@@ -242,8 +314,9 @@ export function analyze(entries: WeightEntry[]): Analysis | null {
   return {
     latest: series[series.length - 1],
     windowCount: inWindow(points, end, MA_DAYS).length,
-    recent: [1, 2, 3].map((d) => compare(points, end, d, noise)),
-    weekly: compare(points, end, MA_DAYS, noise),
+    trend: fit && buildTrend(fitPoints, fit),
+    entriesNeeded: Math.max(0, FIT_MIN_ENTRIES - fitPoints.length),
+    comparisons: [1, 2, 3, 7].map((d) => compare(points, end, d)),
     regression: fit && buildRegression(fitPoints, fit),
     series,
   };

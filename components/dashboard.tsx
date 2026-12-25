@@ -1,4 +1,5 @@
 import { SignOutButton } from "@/components/auth-buttons";
+import { Guide, GUIDE_ID } from "@/components/guide";
 import { WeightChart } from "@/components/weight-chart";
 import { WeightEditor } from "@/components/weight-editor";
 import {
@@ -7,9 +8,9 @@ import {
   FIT_MIN_ENTRIES,
   MA_MIN_ENTRIES,
   type Analysis,
-  type Comparison,
+  type Momentum,
   type Regression,
-  type Verdict,
+  type Trend,
 } from "@/lib/analysis";
 import type { CurrentUser } from "@/lib/auth";
 import { formatDay, fromDay } from "@/lib/date";
@@ -45,10 +46,11 @@ export async function Dashboard({ user }: { user: CurrentUser }) {
               <p className="mt-3 leading-relaxed text-ink-2">
                 지난 날짜도 한꺼번에 입력할 수 있어요. 최근 7일 중{" "}
                 {MA_MIN_ENTRIES}일을 적으면 이동평균이, {FIT_MIN_ENTRIES}일치가
-                쌓이면 잔차와 내일 예측이 나와요.
+                쌓이면 전반적인 추세와 내일 예측이 나와요.
               </p>
             </section>
           )}
+          <Guide openFirst={!analysis?.trend} />
         </div>
       </main>
     </div>
@@ -83,47 +85,88 @@ function Report({ analysis }: { analysis: Analysis }) {
   );
 }
 
-const HEADLINE: Record<Verdict, string> = {
-  decrease: "체중이 줄고 있어요",
-  increase: "체중이 늘고 있어요",
-  unclear: "아직 뚜렷한 변화는 없어요",
-};
+const weeks = (trend: Trend) => Math.floor(trend.spanDays / 7);
 
-function verdictDetail({ diff, margin, verdict }: Comparison): string {
-  if (diff === null)
-    return `최근 7일과 그 직전 7일에 각각 ${MA_MIN_ENTRIES}일 이상 기록이 있어야 판정할 수 있어요.`;
-  const direction = diff < 0 ? "낮아요" : "높아요";
-  const change = `최근 7일 평균이 직전 7일 평균보다 ${kg(Math.abs(diff), 2)} ${direction}.`;
-  if (margin === null || verdict === null)
-    return `${change} 노이즈 크기를 가늠하려면 기록이 조금 더 필요해요.`;
-  return verdict === "unclear"
-    ? `${change} 수분 같은 노이즈만으로도 ${kg(margin, 2)}까지는 차이가 날 수 있어요.`
-    : `${change} 수분 같은 노이즈로 생길 수 있는 차이(${kg(margin, 2)})를 넘는 변화예요.`;
+function headline(trend: Trend): string {
+  const { verdict, early } = trend;
+  if (early)
+    return {
+      decrease: "줄어드는 흐름이에요",
+      increase: "늘어나는 흐름이에요",
+      stable: "거의 그대로예요",
+      unclear: "아직 방향을 가늠하는 중이에요",
+    }[verdict];
+  return {
+    decrease: `최근 ${weeks(trend)}주, 체중이 줄고 있어요`,
+    increase: `최근 ${weeks(trend)}주, 체중이 늘고 있어요`,
+    stable: `최근 ${weeks(trend)}주, 체중이 유지되고 있어요`,
+    unclear: `최근 ${weeks(trend)}주는 방향이 뚜렷하지 않아요`,
+  }[verdict];
+}
+
+function trendDetail(trend: Trend): string {
+  const { verdict, early, weeklySlope, range95 } = trend;
+  const pace = `평균 주당 ${signedKg(weeklySlope, 2)}`;
+  const range = `95% 범위 ${signedKg(range95[0], 2)} ~ ${signedKg(range95[1], 2)}`;
+  const base = `${pace}의 흐름이에요(${range}).`;
+  if (verdict === "unclear")
+    return `${base} 범위가 넓어 줄고 있는지 늘고 있는지 아직 말할 수 없어요. 변화가 없다는 뜻은 아니에요.`;
+  return early
+    ? `${base} 기록이 2주가 안 된 초기 추정이라 바뀔 수 있어요.`
+    : base;
+}
+
+function momentumText(momentum: Momentum, falling: boolean): string {
+  const trend = falling ? "감소세" : "증가세";
+  return {
+    steady: `최근 한 주도 ${trend}가 이어지고 있어요.`,
+    faster: `최근 한 주는 ${trend}가 더 빨라졌어요.`,
+    slower: `최근 한 주는 ${trend}가 둔해졌어요.`,
+    reversed: `최근 한 주는 반대로 ${falling ? "늘었어요" : "줄었어요"}. 방향이 바뀌는 중일 수 있어요.`,
+    tooEarly: `최근 한 주는 주춤해 보이지만, 한 주만으로 ${trend}가 멈췄다고 보기는 일러요.`,
+    weekDown: "다만 최근 한 주는 눈에 띄게 줄었어요.",
+    weekUp: "다만 최근 한 주는 눈에 띄게 늘었어요.",
+  }[momentum];
 }
 
 function VerdictSection({ analysis }: { analysis: Analysis }) {
-  const { weekly, latest, windowCount } = analysis;
+  const { trend, latest, windowCount, entriesNeeded } = analysis;
   return (
     <section>
       <p className="text-sm text-ink-2">{formatDay(latest.day, true)} 기준</p>
-      <h1 className="mt-1 text-4xl font-semibold tracking-tight sm:text-5xl">
-        {weekly.verdict ? HEADLINE[weekly.verdict] : "기록을 모으는 중이에요"}
+      <h1 className="mt-1 text-3xl font-semibold tracking-tight sm:text-4xl">
+        {trend ? headline(trend) : "기록을 모으는 중이에요"}
       </h1>
       <p className="mt-4 max-w-2xl text-lg leading-relaxed text-ink-2">
-        {verdictDetail(weekly)}
+        {trend
+          ? trendDetail(trend)
+          : `${entriesNeeded}일 더 기록하면 전반적인 추세를 볼 수 있어요. 적어 둔 체중이 있다면 지난 날짜로 입력해도 돼요.`}
+      </p>
+      {trend?.momentum && (
+        <p className="mt-2 max-w-2xl text-lg leading-relaxed">
+          {momentumText(trend.momentum, trend.weeklySlope < 0)}
+        </p>
+      )}
+      <p className="mt-3">
+        <a
+          href={`#${GUIDE_ID}`}
+          className="text-sm text-action underline underline-offset-4"
+        >
+          이 숫자들은 무슨 뜻인가요?
+        </a>
       </p>
       <dl className="mt-6 flex flex-wrap gap-x-12 gap-y-4">
         <Stat
-          label="7일 이동평균"
+          label="주간 이동평균"
           value={latest.average === null ? "–" : kg(latest.average, 2)}
-          note={`최근 7일 중 ${windowCount}일 기록`}
+          note={`최근 7일의 평균(${windowCount}일 기록)`}
         />
         <Stat label="잰 체중" value={kg(latest.weight)} />
-        {analysis.regression && (
+        {trend && (
           <Stat
-            label="현재 추세"
-            value={`${signedKg(analysis.regression.weeklySlope, 2)}/주`}
-            note="추세선의 지금 기울기"
+            label="추세에 쓴 기록"
+            value={`${trend.count}일`}
+            note={`최근 ${trend.spanDays}일 중`}
           />
         )}
       </dl>
@@ -157,7 +200,7 @@ function residualDetail({ residual, residualScore, sigma }: Regression) {
   if (size < 1) return `추세보다 ${side}. 늘 있는 수준의 흔들림이에요. ${usual}`;
   if (size < 2)
     return `추세보다 ${side}. 평소보다 조금 큰 흔들림이에요. ${usual}`;
-  return `추세보다 ${side}. 드물게 큰 차이예요. 수분이나 식사, 측정 조건을 확인해 보세요. ${usual}`;
+  return `추세보다 ${side}. 드물게 큰 차이예요. 짠 음식이나 과식, 잰 시간을 떠올려 보세요. ${usual}`;
 }
 
 const DEGREE_NAME = ["", "1차(직선)", "2차", "3차"];
@@ -182,7 +225,11 @@ function RegressionSection({
           <p className="mt-1 text-sm text-ink-2">
             잰 값 {kg(latest.weight)}, 추세 {kg(fitted)}
           </p>
-          <p className="mt-4 text-sm leading-relaxed">
+          <p className="mt-4 text-sm leading-relaxed text-ink-2">
+            노이즈는 수분, 음식물, 염분처럼 체지방이나 골격근과 상관없이 체중을
+            잠깐 흔드는 요인이에요.
+          </p>
+          <p className="mt-2 text-sm leading-relaxed">
             {residualDetail(regression)}
           </p>
         </div>
@@ -202,7 +249,7 @@ function RegressionSection({
         {average && (
           <div className="bg-surface p-6 sm:col-span-2">
             <h2 className="font-medium">
-              {formatDay(forecast.day)} 예측 이동평균
+              {formatDay(forecast.day)} 예측 주간 이동평균
             </h2>
             <p className="mt-2 text-3xl font-semibold">
               {range(average.range80, 2)}
@@ -228,53 +275,40 @@ function RegressionSection({
   );
 }
 
-const VERDICT_LABEL: Record<Verdict, string> = {
-  decrease: "↓ 유의미한 감소",
-  increase: "↑ 유의미한 증가",
-  unclear: "노이즈 범위",
-};
-
 function ComparisonTable({ analysis }: { analysis: Analysis }) {
-  const rows = [...analysis.recent, analysis.weekly];
   return (
     <section>
-      <h2 className="text-lg font-semibold">지난 이동평균과 비교</h2>
+      <h2 className="text-lg font-semibold">지난 주간 이동평균과 비교</h2>
       <p className="mt-1 text-sm text-ink-2">
-        7일 이동평균이 며칠 전보다 얼마나 움직였는지 보여줘요.
+        주간 이동평균은 최근 7일 체중의 평균으로, 하루하루의 노이즈를 줄인
+        값이에요. 그래도 며칠 사이의 변화는 수분 영향이 크니 방향은 위의 추세로
+        판단하세요.
       </p>
-      <div className="mt-4 overflow-x-auto">
-        <table className="w-full text-left text-sm tabular-nums sm:text-base">
-          <thead className="text-sm text-ink-2">
-            <tr className="border-b border-axis [&>th]:py-2 [&>th]:pr-4 [&>th]:font-normal [&>th]:whitespace-nowrap">
-              <th scope="col">시점</th>
-              <th scope="col">이동평균</th>
-              <th scope="col">변화</th>
-              <th scope="col">판정</th>
-              <th scope="col">노이즈 한계</th>
+      <table className="mt-4 w-full max-w-lg text-left tabular-nums">
+        <thead className="text-sm text-ink-2">
+          <tr className="border-b border-axis [&>th]:py-2 [&>th]:pr-4 [&>th]:font-normal">
+            <th scope="col">시점</th>
+            <th scope="col">이동평균</th>
+            <th scope="col">지금까지 변화</th>
+          </tr>
+        </thead>
+        <tbody>
+          {analysis.comparisons.map((c) => (
+            <tr
+              key={c.daysAgo}
+              className="border-b border-line [&>*]:py-3 [&>*]:pr-4"
+            >
+              <th scope="row" className="font-normal">
+                {c.daysAgo}일 전
+              </th>
+              <td>{c.average === null ? "기록 부족" : kg(c.average, 2)}</td>
+              <td className="font-semibold">
+                {c.diff === null ? "–" : signedKg(c.diff, 2)}
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {rows.map((c) => (
-              <tr
-                key={c.daysAgo}
-                className="border-b border-line [&>*]:py-3 [&>*]:pr-4 [&>*]:whitespace-nowrap"
-              >
-                <th scope="row" className="font-normal">
-                  {c.daysAgo}일 전
-                </th>
-                <td>{c.average === null ? "기록 부족" : kg(c.average, 2)}</td>
-                <td className="font-semibold">
-                  {c.diff === null ? "–" : signedKg(c.diff, 2)}
-                </td>
-                <td>{c.verdict ? VERDICT_LABEL[c.verdict] : "–"}</td>
-                <td className="text-ink-2">
-                  {c.margin === null ? "–" : `±${kg(c.margin, 2)}`}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }

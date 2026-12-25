@@ -132,7 +132,7 @@ export function WeightChart({ series, curve, forecast }: Props) {
         </li>
         <li className="flex items-center gap-2">
           <span className="h-0.5 w-4 bg-average" />
-          7일 이동평균
+          주간 이동평균
         </li>
         {forecast && (
           <>
@@ -160,7 +160,7 @@ export function WeightChart({ series, curve, forecast }: Props) {
           height={HEIGHT}
           className="block max-w-full"
           role="img"
-          aria-label="날짜별 체중, 7일 이동평균, 회귀 추세와 다음 날 예측구간. 좌우 화살표로 날짜를 옮길 수 있어요."
+          aria-label="날짜별 체중, 주간 이동평균, 회귀 추세와 다음 날 예측구간. 좌우 화살표로 날짜를 옮길 수 있어요."
           tabIndex={0}
           onBlur={() => setActive(null)}
           onKeyDown={(e) => {

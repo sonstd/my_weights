@@ -58,7 +58,8 @@ describe("analyze", () => {
     const a = analyze(make(3, () => 70))!;
     expect(a.latest.average).toBeNull();
     expect(a.regression).toBeNull();
-    expect(a.weekly.verdict).toBeNull();
+    expect(a.trend).toBeNull();
+    expect(a.entriesNeeded).toBe(5);
   });
 
   it("이동평균은 기록 개수가 아니라 달력 기준 7일이다", () => {
@@ -69,24 +70,65 @@ describe("analyze", () => {
       (73 + 74 + 75 + 76 + 78 + 79) / 6,
       10,
     );
-    expect(a.recent.map((c) => c.daysAgo)).toEqual([1, 2, 3]);
-    expect(a.weekly.diff).toBeCloseTo(455 / 6 - 69, 10);
+    expect(a.comparisons.map((c) => c.daysAgo)).toEqual([1, 2, 3, 7]);
+    expect(a.comparisons[3].diff).toBeCloseTo(455 / 6 - 69, 10);
   });
 
-  it("뚜렷한 감소와 증가를 구분한다", () => {
-    const z = gaussian(1);
-    const noise = Array.from({ length: 28 }, () => 0.3 * z());
-    expect(
-      analyze(make(28, (i) => 75 - 0.12 * i + noise[i]))!.weekly.verdict,
-    ).toBe("decrease");
-    expect(
-      analyze(make(28, (i) => 75 + 0.12 * i + noise[i]))!.weekly.verdict,
-    ).toBe("increase");
+  const noisy = (n: number, sd: number, f: (i: number) => number, seed = 1) => {
+    const z = gaussian(seed);
+    return analyze(make(n, (i) => f(i) + sd * z()))!;
+  };
+
+  it("완만해도 꾸준하면 감소·증가로 판정하고 속도를 낸다", () => {
+    const down = noisy(28, 0.3, (i) => 75 - 0.05 * i).trend!;
+    expect(down.verdict).toBe("decrease");
+    expect(down.weeklySlope).toBeCloseTo(-0.35, 0);
+    expect(down.spanDays).toBe(28);
+    expect(noisy(28, 0.3, (i) => 75 + 0.05 * i).trend!.verdict).toBe(
+      "increase",
+    );
+  });
+
+  it("8일치부터 판정하되 2주 전까지는 초기 추정으로 표시한다", () => {
+    expect(noisy(7, 0.2, (i) => 75 - 0.2 * i).trend).toBeNull();
+    const early = noisy(8, 0.2, (i) => 75 - 0.2 * i).trend!;
+    expect(early).toMatchObject({
+      verdict: "decrease",
+      early: true,
+      momentum: null,
+    });
+    expect(noisy(14, 0.2, (i) => 75 - 0.2 * i).trend!.early).toBe(false);
+  });
+
+  it("28일보다 오래된 기록은 추세에 쓰지 않는다", () => {
+    const t = noisy(60, 0.2, (i) => (i < 32 ? 80 - i : 48)).trend!;
+    expect(t.count).toBe(28);
+    expect(t.verdict).toBe("stable");
+  });
+
+  it("최근 한 주가 추세를 따르는지 구분한다", () => {
+    const momentum = (f: (i: number) => number) =>
+      noisy(28, 0.1, f).trend!.momentum;
+    expect(momentum((i) => 75 - 0.1 * i)).toBe("steady");
+    expect(momentum((i) => 75 - 0.1 * Math.min(i, 17))).toBe("slower");
+    expect(momentum((i) => 75 - 0.15 * i + 0.45 * Math.max(0, i - 20))).toBe(
+      "reversed",
+    );
+    expect(momentum((i) => 75 - 0.04 * i - 0.2 * Math.max(0, i - 18))).toBe(
+      "faster",
+    );
+  });
+
+  it("전반적인 방향이 없어도 최근 한 주의 뚜렷한 변화는 알린다", () => {
+    const t = noisy(28, 0.1, (i) => 75 - 0.1 * i + 0.4 * Math.max(0, i - 18))
+      .trend!;
+    expect(t.verdict).toBe("unclear");
+    expect(t.momentum).toBe("weekUp");
   });
 
   it("값이 모두 같아도 유한한 결과를 낸다", () => {
     const a = analyze(make(28, () => 70))!;
-    expect(a.weekly.verdict).toBe("unclear");
+    expect(a.trend!.verdict).toBe("stable");
     expect(a.regression!.residual).toBeCloseTo(0, 8);
     expect(Number.isFinite(a.regression!.residualScore)).toBe(true);
     expect(a.regression!.forecast.value).toBeCloseTo(70, 8);
@@ -130,11 +172,10 @@ describe("analyze", () => {
     );
   });
 
-  it("모의실험: 오탐률과 예측구간 적중률이 명목값에 가깝다", () => {
+  it("모의실험: 예측구간 적중률이 명목값에 가깝다", () => {
     const runs = 1500;
     const rates = (slope: number, rho: number) => {
       const z = gaussian(42);
-      let falseAlarm = 0;
       let hit80 = 0;
       let hit95 = 0;
       for (let r = 0; r < runs; r++) {
@@ -144,19 +185,47 @@ describe("analyze", () => {
           return 70 + slope * i + 0.5 * e;
         });
         const a = analyze(make(28, (i) => values[i]))!;
-        if (a.weekly.verdict !== "unclear") falseAlarm++;
         const { range80, range95 } = a.regression!.forecast;
         const next = values[28];
         if (next >= range80[0] && next <= range80[1]) hit80++;
         if (next >= range95[0] && next <= range95[1]) hit95++;
       }
-      return [falseAlarm, hit80, hit95].map((c) => c / runs);
+      return [hit80, hit95].map((c) => c / runs);
     };
     const white = rates(0, 0);
-    const correlated = rates(0, 0.4);
-    expect(white[0]).toBeLessThan(0.08);
-    expect(white[1]).toBeGreaterThan(0.72);
-    expect(white[2]).toBeGreaterThan(0.89);
-    expect(correlated[0]).toBeLessThan(0.15);
+    expect(white[0]).toBeGreaterThan(0.72);
+    expect(white[1]).toBeGreaterThan(0.89);
+  });
+
+  it("모의실험: 추세의 오판은 드물고 꾸준한 감량은 놓치지 않는다", () => {
+    const rate = (n: number, slope: number, rho: number) => {
+      const z = gaussian(7);
+      const runs = 1500;
+      const seen: Record<string, number> = {};
+      for (let r = 0; r < runs; r++) {
+        let e = z();
+        const t = analyze(
+          make(n, (i) => {
+            if (i > 0) e = rho * e + Math.sqrt(1 - rho ** 2) * z();
+            return 70 + slope * i + 0.5 * e;
+          }),
+        )!.trend!;
+        for (const k of [t.verdict, t.momentum])
+          if (k) seen[k] = (seen[k] ?? 0) + 1 / runs;
+      }
+      if (process.env.SHOW)
+        console.log(n, (slope * 7).toFixed(2), rho, JSON.stringify(seen));
+      return seen;
+    };
+    for (const n of [8, 14, 28])
+      for (const rho of [0, 0.4]) {
+        const flat = rate(n, 0, rho);
+        const alarms = (flat.decrease ?? 0) + (flat.increase ?? 0);
+        expect(alarms).toBeLessThan(rho === 0 ? 0.08 : 0.2);
+      }
+    const losing = rate(28, -0.5 / 7, 0);
+    expect(losing.decrease).toBeGreaterThan(0.97);
+    expect(losing.reversed ?? 0).toBeLessThan(0.02);
+    rate(28, -0.5 / 7, 0.4);
   });
 });
