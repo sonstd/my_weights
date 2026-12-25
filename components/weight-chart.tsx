@@ -306,6 +306,12 @@ export function WeightChart({ series, curve, forecast }: Props) {
                   <p>
                     95% {forecast.range95[0].toFixed(1)} ~ {kg(forecast.range95[1])}
                   </p>
+                  <Row
+                    color="var(--average)"
+                    label="예측 이동평균"
+                    value={forecast.average?.value ?? null}
+                    digits={2}
+                  />
                 </>
               )
             )}

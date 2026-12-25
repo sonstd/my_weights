@@ -101,6 +101,28 @@ describe("analyze", () => {
     expect(a.regression!.residualScore).toBeGreaterThan(2);
   });
 
+  it("다음 날 이동평균은 최근 6일 기록과 다음 날 예측을 합친 값이다", () => {
+    const entries = make(28, (i) => 70 + Math.sin(i));
+    const { forecast } = analyze(entries)!.regression!;
+    const known = entries.slice(-6).reduce((s, e) => s + e.weightKg, 0);
+    expect(forecast.average!.knownCount).toBe(6);
+    expect(forecast.average!.value).toBeCloseTo(
+      (known + forecast.value) / 7,
+      10,
+    );
+    expect(
+      forecast.average!.range80[1] - forecast.average!.range80[0],
+    ).toBeCloseTo((forecast.range80[1] - forecast.range80[0]) / 7, 10);
+  });
+
+  it("다음 날 창에 기록이 부족하면 이동평균을 예측하지 않는다", () => {
+    // 최근 6일 중 2일만 기록: 다음 날을 더해도 3일뿐이다.
+    const entries = make(28, (i) => 70 + Math.sin(i)).filter(
+      (_, i) => i < 22 || i >= 26,
+    );
+    expect(analyze(entries)!.regression!.forecast.average).toBeNull();
+  });
+
   it("입력 순서와 무관하다", () => {
     const entries = make(28, (i) => 70 + Math.sin(i));
     expect(JSON.stringify(analyze([...entries].reverse()))).toBe(

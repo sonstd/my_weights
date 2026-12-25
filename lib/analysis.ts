@@ -58,7 +58,17 @@ export type Regression = {
     value: number;
     range80: [number, number];
     range95: [number, number];
+    /** 다음 날 체중까지 넣은 7일 이동평균의 예측. 기록이 부족하면 null */
+    average: AverageForecast | null;
   };
+};
+
+export type AverageForecast = {
+  value: number;
+  range80: [number, number];
+  range95: [number, number];
+  /** 7일 중 이미 기록된 날 수 */
+  knownCount: number;
 };
 
 export type Analysis = {
@@ -172,6 +182,22 @@ function buildRegression(points: Point[], fit: PolynomialFit): Regression {
     const half = tCritical(confidence, fit.df) * se;
     return [value - half, value + half];
   };
+  const range80 = range(0.8);
+  const range95 = range(0.95);
+
+  // 이미 잰 날은 확정된 값이므로 다음 날 체중의 불확실성만 (기록 수 + 1)로 나뉘어 남는다.
+  const known = inWindow(points, target, MA_DAYS).map((p) => p.weight);
+  const averageWith = (next: number) => mean([...known, next]);
+  const average: AverageForecast | null =
+    known.length + 1 >= MA_MIN_ENTRIES
+      ? {
+          value: averageWith(value),
+          range80: [averageWith(range80[0]), averageWith(range80[1])],
+          range95: [averageWith(range95[0]), averageWith(range95[1])],
+          knownCount: known.length,
+        }
+      : null;
+
   const curve = [];
   for (let day = first.day; day <= target; day++)
     curve.push({ day, value: fit.predict(day) });
@@ -187,7 +213,7 @@ function buildRegression(points: Point[], fit: PolynomialFit): Regression {
       ((fit.predict(last.day + 0.01) - fit.predict(last.day - 0.01)) / 0.02) *
       7,
     curve,
-    forecast: { day: target, value, range80: range(0.8), range95: range(0.95) },
+    forecast: { day: target, value, range80, range95, average },
   };
 }
 

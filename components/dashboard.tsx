@@ -170,8 +170,9 @@ function RegressionSection({
   latest: Analysis["latest"];
 }) {
   const { forecast, residual, fitted, degree, count } = regression;
-  const range = ([low, high]: [number, number]) =>
-    `${low.toFixed(1)} ~ ${kg(high)}`;
+  const range = ([low, high]: [number, number], digits = 1) =>
+    `${low.toFixed(digits)} ~ ${kg(high, digits)}`;
+  const { average } = forecast;
   return (
     <section>
       <div className="grid gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-2">
@@ -198,6 +199,26 @@ function RegressionSection({
             추세가 바뀌었다는 뜻이 아니에요.
           </p>
         </div>
+        {average && (
+          <div className="bg-surface p-6 sm:col-span-2">
+            <h2 className="font-medium">
+              {formatDay(forecast.day)} 예측 이동평균
+            </h2>
+            <p className="mt-2 text-3xl font-semibold">
+              {range(average.range80, 2)}
+            </p>
+            <p className="mt-1 text-sm text-ink-2">
+              80% 예측구간, 중심값 {kg(average.value, 2)}
+              {latest.average !== null &&
+                ` (지금보다 ${signedKg(average.value - latest.average, 2)})`}
+            </p>
+            <p className="mt-4 text-sm leading-relaxed">
+              95% 구간은 {range(average.range95, 2)}예요. 이미 잰{" "}
+              {average.knownCount}일의 기록에 예측 체중을 더해 평균 낸 값이라
+              하루 체중보다 훨씬 덜 흔들려요.
+            </p>
+          </div>
+        )}
       </div>
       <p className="mt-3 text-sm text-ink-2">
         최근 {FIT_DAYS}일의 기록 {count}건에 {DEGREE_NAME[degree]} 다항회귀를
