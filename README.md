@@ -11,7 +11,9 @@
 3. `npm run db:migrate`
 4. `npm run dev`
 
-배포할 때는 `BETTER_AUTH_URL`과 구글 리디렉션 URI를 실제 도메인으로 바꾸고, `TURSO_DATABASE_URL`/`TURSO_AUTH_TOKEN`에 Turso 데이터베이스를 지정한 뒤 마이그레이션을 실행합니다.
+배포할 때는 `BETTER_AUTH_URL`과 구글 리디렉션 URI를 실제 도메인으로 바꾸고, `TURSO_DATABASE_URL`/`TURSO_AUTH_TOKEN`에 Turso 데이터베이스를 지정합니다.
+
+Vercel에서는 `vercel-build` 스크립트가 쓰이며, 프로덕션 배포일 때만 빌드 전에 새 마이그레이션을 운영 DB에 적용합니다. 스키마를 바꾸면 `npm run db:generate`로 만든 파일을 함께 커밋하세요. 새 코드가 뜨기 전까지는 이전 코드가 같은 DB를 쓰므로, 열이나 테이블을 지우는 변경은 두 번에 나눠 배포합니다.
 
 ## 분석 방법
 
