@@ -92,7 +92,11 @@ export type PolynomialFit = {
   df: number;
   /** 잔차 표준오차 */
   sigma: number;
-  aicc: number;
+  /**
+   * 하루씩 빼고 적합해 그날을 맞혔을 때의 평균제곱오차(교차검증 MSE).
+   * 적합에 쓴 데이터의 MSE는 차수가 높을수록 항상 작아져 비교 기준이 될 수 없다.
+   */
+  cvMse: number;
   residuals: number[];
   predict: (x: number) => number;
   /** x₀ᵀ(XᵀX)⁻¹x₀. 추세선 자체의 불확실성을 나타낸다. */
@@ -132,15 +136,14 @@ export function fitPolynomial(
   const residuals = ys.map((y, i) => y - predict(xs[i]));
   const sse = residuals.reduce((s, e) => s + e * e, 0);
   const df = n - degree - 1;
-  const k = degree + 2; // 계수 + 오차분산
   return {
     degree,
     df,
     sigma: Math.sqrt(sse / df),
-    aicc:
-      n * Math.log(Math.max(sse / n, 1e-8)) +
-      2 * k +
-      (2 * k * (k + 1)) / (n - k - 1),
+    // 다시 적합하지 않아도 e / (1 − h)가 그날을 뺀 예측의 오차와 같다.
+    cvMse:
+      residuals.reduce((s, e, i) => s + (e / (1 - leverage(xs[i]))) ** 2, 0) /
+      n,
     residuals,
     predict,
     leverage,

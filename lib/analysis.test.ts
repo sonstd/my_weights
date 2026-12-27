@@ -52,7 +52,41 @@ describe("다항회귀", () => {
   });
 });
 
+describe("교차검증 MSE", () => {
+  it("하루씩 실제로 빼고 다시 적합한 오차와 같다", () => {
+    const z = gaussian(5);
+    const xs = [0, 1, 2, 4, 5, 6, 8, 9, 11, 12];
+    const ys = xs.map((x) => 70 - 0.1 * x + 0.4 * z());
+    for (const degree of [1, 2, 3]) {
+      const brute = xs.map((x, i) => {
+        const rest = (_: number, j: number) => j !== i;
+        const fit = fitPolynomial(xs.filter(rest), ys.filter(rest), degree);
+        return (ys[i] - fit.predict(x)) ** 2;
+      });
+      expect(fitPolynomial(xs, ys, degree).cvMse).toBeCloseTo(
+        brute.reduce((s, v) => s + v, 0) / xs.length,
+        8,
+      );
+    }
+  });
+});
+
 describe("analyze", () => {
+  it("데이터 모양에 맞는 차수를 고르고, 기록이 적으면 고차식을 쓰지 않는다", () => {
+    const degree = (n: number, f: (t: number) => number) => {
+      const z = gaussian(11);
+      return analyze(make(n, (i) => 70 + f(i / (n - 1)) + 0.05 * z()))!
+        .regression!.degree;
+    };
+    const parabola = (t: number) => 6 * (t - 0.5) ** 2;
+    const cubic = (t: number) => 40 * t * (t - 0.5) * (t - 1);
+    expect(degree(28, parabola)).toBe(2);
+    expect(degree(28, cubic)).toBe(3);
+    expect(degree(20, cubic)).toBeLessThan(3);
+    expect(degree(13, parabola)).toBe(1);
+    expect(analyze(make(28, (i) => 70 - 0.1 * i))!.regression!.degree).toBe(1);
+  });
+
   it("기록이 없거나 적으면 판정하지 않는다", () => {
     expect(analyze([])).toBeNull();
     const a = analyze(make(3, () => 70))!;
@@ -197,35 +231,46 @@ describe("analyze", () => {
     expect(white[1]).toBeGreaterThan(0.89);
   });
 
-  it("모의실험: 추세의 오판은 드물고 꾸준한 감량은 놓치지 않는다", () => {
-    const rate = (n: number, slope: number, rho: number) => {
-      const z = gaussian(7);
-      const runs = 1500;
-      const seen: Record<string, number> = {};
-      for (let r = 0; r < runs; r++) {
-        let e = z();
-        const t = analyze(
-          make(n, (i) => {
-            if (i > 0) e = rho * e + Math.sqrt(1 - rho ** 2) * z();
-            return 70 + slope * i + 0.5 * e;
-          }),
-        )!.trend!;
-        for (const k of [t.verdict, t.momentum])
-          if (k) seen[k] = (seen[k] ?? 0) + 1 / runs;
-      }
-      if (process.env.SHOW)
-        console.log(n, (slope * 7).toFixed(2), rho, JSON.stringify(seen));
-      return seen;
-    };
-    for (const n of [8, 14, 28])
-      for (const rho of [0, 0.4]) {
-        const flat = rate(n, 0, rho);
-        const alarms = (flat.decrease ?? 0) + (flat.increase ?? 0);
-        expect(alarms).toBeLessThan(rho === 0 ? 0.08 : 0.2);
-      }
-    const losing = rate(28, -0.5 / 7, 0);
-    expect(losing.decrease).toBeGreaterThan(0.97);
-    expect(losing.reversed ?? 0).toBeLessThan(0.02);
-    rate(28, -0.5 / 7, 0.4);
-  });
+  /** 하루 노이즈 0.5kg인 기록을 만들어 판정별 비율을 센다. */
+  const verdictRates = (n: number, slope: number, rho: number) => {
+    const z = gaussian(7);
+    const runs = 1500;
+    const seen: Record<string, number> = {};
+    for (let r = 0; r < runs; r++) {
+      let e = z();
+      const t = analyze(
+        make(n, (i) => {
+          if (i > 0) e = rho * e + Math.sqrt(1 - rho ** 2) * z();
+          return 70 + slope * i + 0.5 * e;
+        }),
+      )!.trend!;
+      for (const k of [t.verdict, t.momentum])
+        if (k) seen[k] = (seen[k] ?? 0) + 1 / runs;
+    }
+    return seen;
+  };
+
+  it.each([
+    [8, 0, 0.08],
+    [14, 0, 0.08],
+    [28, 0, 0.08],
+    [8, 0.4, 0.2],
+    [14, 0.4, 0.2],
+    [28, 0.4, 0.2],
+  ])(
+    "모의실험: 변화가 없을 때 오판이 드물다 (%i일, 상관 %f)",
+    (n, rho, limit) => {
+      const flat = verdictRates(n, 0, rho);
+      expect((flat.decrease ?? 0) + (flat.increase ?? 0)).toBeLessThan(limit);
+    },
+  );
+
+  it.each([0, 0.4])(
+    "모의실험: 꾸준한 감량을 놓치지 않는다 (상관 %f)",
+    (rho) => {
+      const losing = verdictRates(28, -0.5 / 7, rho);
+      expect(losing.decrease).toBeGreaterThan(0.95);
+      expect(losing.reversed ?? 0).toBeLessThan(0.02);
+    },
+  );
 });

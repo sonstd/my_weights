@@ -269,7 +269,7 @@ function RegressionSection({
       </div>
       <p className="mt-3 text-sm text-ink-2">
         최근 {FIT_DAYS}일의 기록 {count}건에 {DEGREE_NAME[degree]} 다항회귀를
-        적합했어요. 차수는 1~3차 중 데이터에 맞게 자동으로 골라요.
+        적합했어요. 차수는 1~3차 중 예측 오차(교차검증 MSE)가 가장 작은 것을 쓰고, 2차는 14일, 3차는 21일 이상 기록했을 때부터 비교해요.
       </p>
     </section>
   );

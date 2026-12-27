@@ -13,7 +13,12 @@ export const MA_MIN_ENTRIES = 4;
 /** 다항회귀에 쓰는 최근 기간 */
 export const FIT_DAYS = 28;
 export const FIT_MIN_ENTRIES = 8;
-const MAX_DEGREE = 3;
+/** 차수별 최소 기록 수. 기록이 적을 때 고차식은 우연한 모양을 따라가 크게 빗나간다. */
+const DEGREE_MIN_ENTRIES = [
+  { degree: 1, entries: FIT_MIN_ENTRIES },
+  { degree: 2, entries: 14 },
+  { degree: 3, entries: 21 },
+];
 const ALPHA = 0.05;
 /** 체중계 눈금 수준의 최소 노이즈. 값이 모두 같을 때 오차가 0이 되는 것을 막는다. */
 const MIN_SIGMA = 0.05;
@@ -118,16 +123,16 @@ function movingAverage(points: Point[], end: number): number | null {
   return w.length >= MA_MIN_ENTRIES ? mean(w.map((p) => p.weight)) : null;
 }
 
-/** AICc로 1~3차 중 데이터가 뒷받침하는 차수를 고른다. */
+/** 교차검증 MSE가 가장 작은 차수를 고른다. */
 function selectFit(points: Point[]): PolynomialFit | null {
-  if (points.length < FIT_MIN_ENTRIES) return null;
   const xs = points.map((p) => p.day);
   const ys = points.map((p) => p.weight);
   let best: PolynomialFit | null = null;
-  for (let degree = 1; degree <= MAX_DEGREE; degree++) {
-    if (points.length < degree + 6) break;
+  for (const { degree, entries } of DEGREE_MIN_ENTRIES) {
+    if (points.length < entries) break;
     const fit = fitPolynomial(xs, ys, degree);
-    if (!best || fit.aicc < best.aicc) best = fit;
+    // 사실상 같은 오차라면 낮은 차수를 쓴다.
+    if (!best || fit.cvMse < best.cvMse - 1e-6) best = fit;
   }
   return best;
 }
